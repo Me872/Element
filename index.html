@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Element</title>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:#e9eef2;--ink:#14233b;--card:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#101a2b;--ink:#e8eef7;--card:#1b2840}}
+body{margin:0 auto;max-width:860px;padding:24px 16px;background:var(--bg);color:var(--ink);font-family:'Bricolage Grotesque',system-ui,sans-serif}
+h1{font-size:3.5rem;margin:0}
+button,input{font:inherit;color:inherit;background:var(--card);border:2px solid var(--ink);border-radius:6px;padding:8px 14px}
+button{cursor:pointer}
+#now{font-size:1.4rem;min-height:3.5em}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px;margin:16px 0}
+.el{min-height:108px;border:0;border-bottom:10px solid var(--c);overflow-wrap:anywhere}
+.el b{display:block;font-size:2rem}
+.el.on{outline:3px solid var(--ink)}
+.el small{display:block;opacity:.65;font-size:.7rem}
+</style>
+</head>
+<body>
+<h1>Element</h1>
+<p>Elements mix themselves. Or tap two to mix them yourself (tap one twice to double it).</p>
+<button id="auto">Start auto mix</button> <button id="reset">Reset</button>
+<p id="now" aria-live="polite">Ready.</p>
+<div id="grid"></div>
+<p><label>AI Horde API key (optional, a free account key is faster)<br><input id="key" type="password" placeholder="0000000000"></label></p>
+<script>
+const API='https://aihorde.net/api/v2/generate/text/';
+const AGENT={'Client-Agent':'Element:1.0:https://github.com/Me872/Element'};
+const BASE=[['Water','💧','#3d9be0'],['Wind','🌬️','#9fd8cb'],['Earth','🌍','#9a7148'],['Fire','🔥','#f0603a']];
+const $=id=>document.getElementById(id);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const fresh=()=>({items:BASE.map(([n,e,c])=>({n,e,c})),done:{}});
+let S=fresh(),auto=false,busy=false,pick=null;
+try{S=JSON.parse(localStorage.element)||S}catch{}
+try{$('key').value=localStorage.hordeKey||''}catch{}
+$('key').onchange=()=>{try{localStorage.hordeKey=$('key').value.trim()}catch{}};
+const save=()=>{try{localStorage.element=JSON.stringify(S)}catch{}};
+const keyOf=(a,b)=>[a.n,b.n].sort().join('+').toLowerCase();
+const blend=(a,b)=>'#'+[1,3,5].map(i=>Math.round((parseInt(a.substr(i,2),16)+parseInt(b.substr(i,2),16))/2).toString(16).padStart(2,'0')).join('');
+
+function render(){
+  $('grid').replaceChildren(...S.items.map(x=>{
+    const t=document.createElement('button');
+    t.className='el'+(pick===x?' on':'');
+    t.style.setProperty('--c',x.c);
+    const e=document.createElement('b'),f=document.createElement('small');
+    e.textContent=x.e;f.textContent=x.from||'';
+    t.append(e,x.n,f);
+    t.onclick=()=>{
+      if(auto||busy){$('now').textContent='Stop auto mix or wait for this mix to finish.';return}
+      if(!pick){pick=x;$('now').textContent=x.n+' + …';render()}
+      else{const a=pick;pick=null;render();mix(a,x)}
+    };
+    return t;
+  }));
+}
+
+async function ask(a,b){
+  const prompt=`Combine two things into one new thing. Reply with one emoji and a short name.
+Mud + Fire = 🧱 Brick
+Sand + Fire = 🪟 Glass
+Tree + Tree = 🌲 Forest
+Cloud + Cloud = ⛈️ Storm
+${a.n} + ${b.n} =`;
+  const r=await fetch(API+'async',{method:'POST',headers:{...AGENT,'Content-Type':'application/json',apikey:$('key').value.trim()||'0000000000'},
+    body:JSON.stringify({prompt,params:{n:1,max_length:16,max_context_length:512,temperature:0.7,stop_sequence:['\n']}})});
+  const job=await r.json();
+  if(!job.id)throw Error(job.message||'AI Horde refused the request');
+  for(let i=0;i<60;i++){
+    await sleep(3000);
+    const s=await (await fetch(API+'status/'+job.id,{headers:AGENT})).json();
+    if(s.done&&s.generations?.length)return s.generations[0].text;
+    if(s.faulted||s.is_possible===false)throw Error('No worker can do this right now');
+    $('now').textContent=`${a.n} + ${b.n}: waiting (queue ${s.queue_position??'?'}, about ${s.wait_time??'?'}s)`;
+  }
+  fetch(API+'status/'+job.id,{method:'DELETE',headers:AGENT});
+  throw Error('Timed out');
+}
+
+async function mix(a,b){
+  const k=keyOf(a,b);
+  if(S.done[k]){$('now').textContent=`${a.n} + ${b.n} = ${S.done[k]}`;return true}
+  busy=true;
+  $('now').textContent=`${a.n} + ${b.n} = …`;
+  try{
+    const line=(await ask(a,b)).trim().split('\n')[0].split(/[=+(.,:]/)[0];
+    const emoji=line.match(/\p{Extended_Pictographic}\uFE0F?/u)?.[0]||'✨';
+    const name=line.replace(/[^\p{L}\p{N}' -]/gu,'').trim().split(/\s+/).slice(0,3).join(' ').replace(/^\p{L}/u,c=>c.toUpperCase());
+    if(!name||name.length>30)throw Error('The AI reply was unreadable');
+    let found=S.items.find(x=>x.n.toLowerCase()===name.toLowerCase());
+    const isNew=!found;
+    if(isNew)S.items.push(found={n:name,e:emoji,c:blend(a.c,b.c),from:a.n+' + '+b.n});
+    S.done[k]=found.n;
+    save();render();
+    $('now').textContent=`${a.n} + ${b.n} = ${found.e} ${found.n}${isNew?' (new!)':''}`;
+    return true;
+  }catch(err){
+    $('now').textContent=err.message+'. Will need another try.';
+    return false;
+  }finally{busy=false}
+}
+
+function nextPair(){
+  for(let j=0;j<S.items.length;j++)for(let i=0;i<=j;i++){
+    const a=S.items[i],b=S.items[j];
+    if(!S.done[keyOf(a,b)])return[a,b];
+  }
+}
+
+let looping=false;
+async function run(){
+  if(looping)return;
+  looping=true;
+  let fails=0;
+  while(auto){
+    if(busy){await sleep(500);continue}
+    const p=nextPair();
+    if(!p)break;
+    fails=await mix(...p)?0:fails+1;
+    if(fails>=5)break;
+    await sleep(fails?10000:2000);
+  }
+  looping=false;setAuto(false);
+}
+function setAuto(on){auto=on;$('auto').textContent=on?'Stop auto mix':'Start auto mix'}
+$('auto').onclick=()=>{setAuto(!auto);pick=null;render();if(auto)run()};
+$('reset').onclick=()=>{
+  if(busy||auto){$('now').textContent='Stop mixing before you reset.';return}
+  if(confirm('Delete all discovered elements?')){S=fresh();pick=null;save();render();$('now').textContent='Ready.'}
+};
+render();
+</script>
+</body>
+</html>
